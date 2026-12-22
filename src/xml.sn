@@ -1,0 +1,4 @@
+// The root file of the xml package: the Arabic spellings of its modules.
+
+module document { ar: وثيقة };
+module reader { ar: قارئ };
