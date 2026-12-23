@@ -1,0 +1,61 @@
+// The parts of a document that the other tests leave: values, attributes, the
+// document type and the depth of the reader (XML 1.0, fifth edition).
+import std.debug.assert;
+import std.process.panic;
+import xml.document;
+import xml.reader;
+
+def has_text(found: option string, expected: string): bool {
+    match found with | option.some(value) -> { return value == expected; } | option.none -> { return false; };
+}
+
+@@test
+def nodes_and_attributes_of_a_document(): unit {
+    let source: string = "<!DOCTYPE a><?p one two?><a x=\"1\" y='&lt;2'>t<!-- c --><b/></a>";
+    match parse_xml(&source) with
+    | result.err(_) -> { assert(false); }
+    | result.ok(document) -> {
+        match xml_doctype(&document) with | option.some(_) -> { } | option.none -> { assert(false); };
+        let root: uint = xml_root(&document);
+        let attributes: vector xml_attribute = xml_attributes_of(&document, root);
+        assert(length(attributes) == 2);
+        // References in a value are replaced (section 3.3.3).
+        assert(xml_attribute_name(&attributes[1]) == "y" && xml_attribute_value(&attributes[1]) == "<2");
+        let copy: xml_attribute = copy_xml_attribute(&attributes[0]);
+        assert(xml_attribute_name(&copy) == "x" && xml_attribute_value(&copy) == "1");
+        let children: vector uint = xml_children(&document, root);
+        assert(length(children) == 3);
+        assert(xml_value(&document, children[0]) == "t" && xml_value(&document, children[1]) == " c ");
+        assert(length(xml_attributes_of(&document, children[2])) == 0);
+    };
+    match parse_xml(&"<a/>") with
+    | result.err(_) -> { assert(false); }
+    | result.ok(document) -> { match xml_doctype(&document) with | option.some(_) -> { assert(false); } | option.none -> { }; };
+}
+
+@@test
+def the_reader_tells_its_depth(): unit {
+    let reader: mutable xml_reader = xml_reader_new(&"<?p one two?><a k=\"v\"><b></b><c/></a>");
+    let depths: mutable vector uint = [];
+    let more: mutable bool = true;
+    while (more) {
+        match xml_next(&mutable reader) with
+        | result.err(_) -> { panic("a valid document was refused"); }
+        | result.ok(event) -> {
+            match event with
+            | xml_event.instruction(found) -> { assert(xml_instruction_target(&found) == "p" && xml_instruction_data(&found) == "one two"); }
+            | xml_event.start(found) -> {
+                append(depths, xml_reader_depth(&reader));
+                if (xml_start_name(&found) == "a") {
+                    assert(has_text(xml_start_attribute(&found, &"k"), "v"));
+                    match xml_start_attribute(&found, &"K") with | option.some(_) -> { assert(false); } | option.none -> { };
+                };
+                assert(xml_start_is_empty(&found) == (xml_start_name(&found) == "c"));
+            }
+            | xml_event.end_document -> { more := false; }
+            | _ -> { };
+        };
+    }
+    assert(length(depths) == 3 && depths[0] == 1 && depths[1] == 2);
+    assert(xml_reader_depth(&reader) == 0);
+}

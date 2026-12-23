@@ -1,25 +1,20 @@
-// اختبار: تفاضلي
-// أهداف: arm64-darwin,x86_64-linux
-// خروج: 0
-// نظير: tests/ar/xml/xml.sn
 // xml.reader and xml.document: the events of a small document (the
 // declaration, a doctype that is not expanded, a comment, attributes in both
 // quote styles, an empty-element tag, references, CDATA, CRLF line ends);
 // a tree with queries (root, child by name, attributes, text content,
 // merged text and CDATA, Arabic names and text); serialization and a round
 // trip; escaping; and the well-formedness errors with their offsets.
+import std.debug.assert;
+import std.debug.location;
 import xml.reader;
 import xml.document;
 import std.text.compare;
 import std.text.from_bytes;
 import std.io.print;
 
-def expect(failures: &mutable int, got: string, want: string): unit {
-    if (!texts_equal(&got, &want)) {
-        print(&got);
-        print(&want);
-        *failures := *failures + 1;
-    };
+@@track_caller
+def expect(got: string, want: string, _place: source_location): unit {
+    assert_with_message(texts_equal(&got, &want), &got);
 }
 
 // The events of t as one line each: S name, E name, T text, C comment,
@@ -29,7 +24,7 @@ def events(t: string): string {
     let out: mutable vector u8 = [];
     while (true) {
         match xml_next(&mutable r) with
-        | result.err(e) -> { append_text_bytes(&mutable out, "error"); break; }
+        | result.err(_) -> { append_text_bytes(&mutable out, "error"); break; }
         | result.ok(ev) -> {
             match ev with
             | xml_event.start(s) -> {
@@ -49,7 +44,7 @@ def events(t: string): string {
             | xml_event.text(text) -> { append_text_bytes(&mutable out, "T "); append_text_bytes(&mutable out, text); }
             | xml_event.comment(text) -> { append_text_bytes(&mutable out, "C "); append_text_bytes(&mutable out, text); }
             | xml_event.instruction(p) -> { append_text_bytes(&mutable out, "P "); append_text_bytes(&mutable out, xml_instruction_target(&p)); }
-            | xml_event.doctype(text) -> { append_text_bytes(&mutable out, "D"); }
+            | xml_event.doctype(_) -> { append_text_bytes(&mutable out, "D"); }
             | xml_event.end_document -> { break; };
             append(out, 0x7C);
         };
@@ -62,7 +57,6 @@ def fails_with(t: string, kind: xml_error_kind, offset: uint): bool {
     | result.ok(_) -> { return false; }
     | result.err(e) -> {
         if (xml_error_kind_of(&e) != kind || xml_error_offset(&e) != offset) {
-            let o: uint = xml_error_offset(&e);
             print(&t);
             return false;
         };
@@ -70,68 +64,75 @@ def fails_with(t: string, kind: xml_error_kind, offset: uint): bool {
     };
 }
 
-def main(): int {
-    let failures: mutable int = 0;
-
-    expect(&mutable failures,
-        events("<?xml version=\"1.0\"?><!DOCTYPE a [<!ENTITY x \"y\">]><!-- c --><a k=\"1\" j='2'><b/>x &lt;&#65;&#x42;&amp;<![CDATA[<raw>]]></a>"),
+@@test
+def the_reader_gives_events(): unit {
+    expect(events("<?xml version=\"1.0\"?><!DOCTYPE a [<!ENTITY x \"y\">]><!-- c --><a k=\"1\" j='2'><b/>x &lt;&#65;&#x42;&amp;<![CDATA[<raw>]]></a>"),
         "P xml|D|C  c |S a k=1 j=2|S b|E b|T x <AB&|T <raw>|E a|");
     // CR LF and a lone CR become LF; a tab in an attribute becomes a space.
     let crlf_bytes: vector u8 = [0x3C, 0x61, 0x20, 0x76, 0x3D, 0x22, 0x09, 0x22, 0x3E, 0x31, 0x0D, 0x0A, 0x32, 0x0D, 0x33, 0x3C, 0x2F, 0x61, 0x3E];
-    expect(&mutable failures, events(from_bytes(&crlf_bytes)), "S a v= |T 1\n2\n3|E a|");
+    expect(events(from_bytes(&crlf_bytes)), "S a v= |T 1\n2\n3|E a|");
+}
 
+@@test
+def a_document_is_queried(): unit {
     let source: string = "<library name=\"city\"><book id=\"1\"><title>Dune</title></book><book id=\"2\"><title>كتاب <![CDATA[عربي]]></title></book><!-- end --></library>";
     match parse_xml(&source) with
-    | result.err(_) -> { failures := failures + 1; }
+    | result.err(_) -> { assert(false); }
     | result.ok(doc) -> {
         let root: uint = xml_root(&doc);
-        expect(&mutable failures, xml_name(&doc, root), "library");
+        expect(xml_name(&doc, root), "library");
         let name: string = "name";
         match xml_attribute_of(&doc, root, &name) with
-        | option.some(v) -> { expect(&mutable failures, v, "city"); }
-        | option.none -> { failures := failures + 1; };
+        | option.some(v) -> { expect(v, "city"); }
+        | option.none -> { assert(false); };
         let books: vector uint = xml_element_children(&doc, root);
-        if (length(books) != 2) { failures := failures + 1; };
-        if (length(xml_children(&doc, root)) != 3) { failures := failures + 1; };
+        assert(length(books) == 2);
+        assert(length(xml_children(&doc, root)) == 3);
         let title: string = "title";
         match xml_child_named(&doc, books[1], &title) with
         | option.some(t) -> {
-            expect(&mutable failures, xml_text(&doc, t), "كتاب عربي");
+            expect(xml_text(&doc, t), "كتاب عربي");
             // The text and the CDATA section are one node.
-            if (length(xml_children(&doc, t)) != 1) { failures := failures + 1; };
+            assert(length(xml_children(&doc, t)) == 1);
         }
-        | option.none -> { failures := failures + 1; };
-        expect(&mutable failures, xml_text(&doc, root), "Duneكتاب عربي");
-        if (xml_parent(&doc, books[0]) != root) { failures := failures + 1; };
-        if (xml_kind(&doc, root) != xml_node_kind.element()) { failures := failures + 1; };
-        expect(&mutable failures, xml_to_text(&doc),
+        | option.none -> { assert(false); };
+        expect(xml_text(&doc, root), "Duneكتاب عربي");
+        assert(xml_parent(&doc, books[0]) == root);
+        assert(xml_kind(&doc, root) == xml_node_kind.element());
+        expect(xml_to_text(&doc),
             "<library name=\"city\"><book id=\"1\"><title>Dune</title></book><book id=\"2\"><title>كتاب عربي</title></book><!-- end --></library>");
-        expect(&mutable failures, xml_node_to_text(&doc, books[0]), "<book id=\"1\"><title>Dune</title></book>");
+        expect(xml_node_to_text(&doc, books[0]), "<book id=\"1\"><title>Dune</title></book>");
     };
+}
 
+@@test
+def a_written_document_reads_back(): unit {
     // Writing what was read gives the same text back.
     let round: string = "<a x=\"&lt;&amp;&quot;\">1 &lt; 2 &amp; 3 &gt; 2<b/><?pi data?></a>";
     match parse_xml(&round) with
-    | result.ok(doc) -> { expect(&mutable failures, xml_to_text(&doc), copy_text(&round)); }
-    | result.err(_) -> { failures := failures + 1; };
+    | result.ok(doc) -> { expect(xml_to_text(&doc), copy_text(&round)); }
+    | result.err(_) -> { assert(false); };
+}
 
+@@test
+def text_and_attributes_are_escaped(): unit {
     let raw: string = "a<b>&\"c\"";
-    expect(&mutable failures, xml_escape_text(&raw), "a&lt;b&gt;&amp;\"c\"");
-    expect(&mutable failures, xml_escape_attribute(&raw), "a&lt;b>&amp;&quot;c&quot;");
+    expect(xml_escape_text(&raw), "a&lt;b&gt;&amp;\"c\"");
+    expect(xml_escape_attribute(&raw), "a&lt;b>&amp;&quot;c&quot;");
+}
 
-    if (!fails_with("<a><b></a>", xml_error_kind.mismatched_tag(), 6)) { failures := failures + 1; };
-    if (!fails_with("<a>", xml_error_kind.unexpected_end(), 3)) { failures := failures + 1; };
-    if (!fails_with("<a x=\"1\" x=\"2\"/>", xml_error_kind.duplicate_attribute(), 9)) { failures := failures + 1; };
-    if (!fails_with("<a>&nbsp;</a>", xml_error_kind.invalid_reference(), 3)) { failures := failures + 1; };
-    if (!fails_with("<a>&#0;</a>", xml_error_kind.invalid_reference(), 3)) { failures := failures + 1; };
-    if (!fails_with("<a/><b/>", xml_error_kind.multiple_roots(), 4)) { failures := failures + 1; };
-    if (!fails_with("  ", xml_error_kind.no_root(), 2)) { failures := failures + 1; };
-    if (!fails_with("x<a/>", xml_error_kind.text_outside_root(), 0)) { failures := failures + 1; };
-    if (!fails_with("<1a/>", xml_error_kind.invalid_name(), 1)) { failures := failures + 1; };
-    if (!fails_with("<a x=1/>", xml_error_kind.unexpected_character(), 5)) { failures := failures + 1; };
-    if (!fails_with("<a><!-- a -- b --></a>", xml_error_kind.unexpected_character(), 10)) { failures := failures + 1; };
-    if (!fails_with("<a/><?xml version=\"1.0\"?>", xml_error_kind.unexpected_character(), 4)) { failures := failures + 1; };
-
-    if (failures != 0) { return 1; };
-    return 0;
+@@test
+def malformed_documents_are_rejected(): unit {
+    assert(fails_with("<a><b></a>", xml_error_kind.mismatched_tag(), 6));
+    assert(fails_with("<a>", xml_error_kind.unexpected_end(), 3));
+    assert(fails_with("<a x=\"1\" x=\"2\"/>", xml_error_kind.duplicate_attribute(), 9));
+    assert(fails_with("<a>&nbsp;</a>", xml_error_kind.invalid_reference(), 3));
+    assert(fails_with("<a>&#0;</a>", xml_error_kind.invalid_reference(), 3));
+    assert(fails_with("<a/><b/>", xml_error_kind.multiple_roots(), 4));
+    assert(fails_with("  ", xml_error_kind.no_root(), 2));
+    assert(fails_with("x<a/>", xml_error_kind.text_outside_root(), 0));
+    assert(fails_with("<1a/>", xml_error_kind.invalid_name(), 1));
+    assert(fails_with("<a x=1/>", xml_error_kind.unexpected_character(), 5));
+    assert(fails_with("<a><!-- a -- b --></a>", xml_error_kind.unexpected_character(), 10));
+    assert(fails_with("<a/><?xml version=\"1.0\"?>", xml_error_kind.unexpected_character(), 4));
 }
