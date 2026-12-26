@@ -1,7 +1,6 @@
 // The parts of a document that the other tests leave: values, attributes, the
 // document type and the depth of the reader (XML 1.0, fifth edition).
-import std.debug.assert;
-import std.process.panic;
+import std.panicking;
 import xml.document;
 import xml.reader;
 
